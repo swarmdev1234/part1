@@ -15,6 +15,7 @@ describe('GitHub Webhooks Integration Tests', () => {
   let testDb: MockDb;
 
   beforeAll(async () => {
+    env.GITHUB_WEBHOOK_SECRET = 'test_webhook_secret_integration';
     testDb = setupTestDatabase();
     setupTestQueue();
     app = await buildApp();

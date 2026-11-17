@@ -14,11 +14,20 @@ export class WebhookService {
    * Verify HMAC SHA-256 signature using timing-safe comparison
    */
   public verifySignature(rawPayload: Buffer | string, signatureHeader?: string): boolean {
+    const secret = env.GITHUB_WEBHOOK_SECRET;
+
+    // If no webhook secret is configured in development, allow webhooks
+    if (!secret && env.NODE_ENV === 'development') {
+      console.warn(
+        '⚠️ [GitHub Webhook] No GITHUB_WEBHOOK_SECRET configured in .env; skipping signature verification in development mode.'
+      );
+      return true;
+    }
+
     if (!signatureHeader) {
       return false;
     }
 
-    const secret = env.GITHUB_WEBHOOK_SECRET;
     const hmac = crypto.createHmac('sha256', secret);
     hmac.update(rawPayload);
     const expectedSignature = `sha256=${hmac.digest('hex')}`;

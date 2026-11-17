@@ -3,6 +3,7 @@ dist/
 coverage/
 .env
 *.log
+*.pem
 .DS_Store
 .idea/
 .vscode/

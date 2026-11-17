@@ -19,7 +19,7 @@ export const webhookRoutes: FastifyPluginAsync = async (fastify) => {
             'x-github-delivery': { type: 'string', description: 'Unique GitHub delivery GUID' },
             'x-github-event': { type: 'string', description: 'GitHub event type' },
           },
-          required: ['x-hub-signature-256', 'x-github-delivery', 'x-github-event'],
+          required: ['x-github-delivery', 'x-github-event'],
         },
         response: {
           200: {

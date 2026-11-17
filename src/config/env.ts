@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import dotenv from 'dotenv';
+import fs from 'fs';
+import path from 'path';
 
 // Load .env file
 dotenv.config();
@@ -22,7 +24,7 @@ const envSchema = z.object({
   // GitHub App credentials
   GITHUB_APP_ID: z.string().optional().default(''),
   GITHUB_APP_PRIVATE_KEY: z.string().optional().default(''),
-  GITHUB_WEBHOOK_SECRET: z.string().default('swarmdev_webhook_secret_development'),
+  GITHUB_WEBHOOK_SECRET: z.string().default(''),
   GITHUB_APP_NAME: z.string().default('SwarmDev App'),
   GITHUB_APP_SLUG: z.string().default('swarmdev-app'),
   GITHUB_MOCK_MODE: z.coerce.boolean().default(false),
@@ -46,7 +48,33 @@ const envSchema = z.object({
 export type Env = z.infer<typeof envSchema>;
 
 function parseEnv(): Env {
-  const result = envSchema.safeParse(process.env);
+  // Support aliases: APP_ID, WEBHOOK_SECRET, and PRIVATE_KEY_PATH
+  const rawAppId = process.env.GITHUB_APP_ID || process.env.APP_ID || '';
+  const rawSecret = process.env.GITHUB_WEBHOOK_SECRET ?? process.env.WEBHOOK_SECRET ?? '';
+  let rawPrivateKey = process.env.GITHUB_APP_PRIVATE_KEY || '';
+  const privateKeyPath = process.env.PRIVATE_KEY_PATH || process.env.GITHUB_APP_PRIVATE_KEY_PATH || '';
+
+  if (!rawPrivateKey && privateKeyPath) {
+    try {
+      const fullPath = path.isAbsolute(privateKeyPath)
+        ? privateKeyPath
+        : path.resolve(process.cwd(), privateKeyPath);
+      if (fs.existsSync(fullPath)) {
+        rawPrivateKey = fs.readFileSync(fullPath, 'utf8');
+      }
+    } catch (e) {
+      console.warn(`Could not read private key from ${privateKeyPath}:`, e);
+    }
+  }
+
+  const rawEnv = {
+    ...process.env,
+    GITHUB_APP_ID: rawAppId,
+    GITHUB_WEBHOOK_SECRET: rawSecret,
+    GITHUB_APP_PRIVATE_KEY: rawPrivateKey,
+  };
+
+  const result = envSchema.safeParse(rawEnv);
   if (!result.success) {
     console.error('Invalid environment configuration:', result.error.format());
     throw new Error(`Environment validation failed: ${JSON.stringify(result.error.issues)}`);

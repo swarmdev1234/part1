@@ -4,7 +4,8 @@ import { webhookService } from '../../src/modules/webhooks/webhook.service.js';
 import { env } from '../../src/config/env.js';
 
 describe('Webhook Signature Verification', () => {
-  const secret = env.GITHUB_WEBHOOK_SECRET;
+  const secret = 'test_webhook_secret_key_123';
+  env.GITHUB_WEBHOOK_SECRET = secret;
   const payload = JSON.stringify({ action: 'created', installation: { id: 12345 } });
 
   function generateSignature(body: string, sec: string = secret): string {
