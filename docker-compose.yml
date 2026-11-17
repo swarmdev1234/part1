@@ -1,0 +1,81 @@
+version: '3.8'
+
+services:
+  core-backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: swarmdev-core
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=development
+      - PORT=3000
+      - HOST=0.0.0.0
+      - MONGODB_URI=mongodb://mongodb:27017/swarmdev_core
+      - MONGODB_DB_NAME=swarmdev_core
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - GITHUB_APP_ID=${GITHUB_APP_ID:-}
+      - GITHUB_APP_PRIVATE_KEY=${GITHUB_APP_PRIVATE_KEY:-}
+      - GITHUB_WEBHOOK_SECRET=${GITHUB_WEBHOOK_SECRET:-swarmdev_webhook_secret_development}
+      - GITHUB_APP_NAME=${GITHUB_APP_NAME:-SwarmDev App}
+      - GITHUB_APP_SLUG=${GITHUB_APP_SLUG:-swarmdev-app}
+      - GITHUB_MOCK_MODE=${GITHUB_MOCK_MODE:-true}
+      - BFF_SERVICE_TOKEN=${BFF_SERVICE_TOKEN:-swarmdev_bff_internal_token_secret}
+      - AOL_SERVICE_TOKEN=${AOL_SERVICE_TOKEN:-swarmdev_aol_internal_token_secret}
+      - MONITORING_SERVICE_TOKEN=${MONITORING_SERVICE_TOKEN:-swarmdev_monitoring_internal_token_secret}
+      - LOG_LEVEL=info
+      - CORS_ORIGIN=*
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - swarmdev-network
+
+  mongodb:
+    image: mongo:7.0
+    container_name: swarmdev-mongo
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks:
+      - swarmdev-network
+
+  redis:
+    image: redis:7-alpine
+    container_name: swarmdev-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks:
+      - swarmdev-network
+
+volumes:
+  mongo-data:
+    driver: local
+  redis-data:
+    driver: local
+
+networks:
+  swarmdev-network:
+    driver: bridge
