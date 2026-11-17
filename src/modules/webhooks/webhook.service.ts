@@ -100,20 +100,15 @@ export class WebhookService {
           break;
 
         case 'issues':
+          await this.handleIssuesEvent(deliveryId, payload);
+          break;
+
         case 'issue_comment':
+          await this.handleIssueCommentEvent(deliveryId, payload);
+          break;
+
         case 'push':
-          // Logged and saved for extensible rule-based triggers
-          await createAuditLog({
-            serviceId: 'github-webhook',
-            action: `GITHUB_EVENT_${eventType.toUpperCase()}`,
-            resourceType: 'webhook',
-            resourceId: deliveryId,
-            metadata: {
-              action: payload.action,
-              repository: payload.repository?.full_name,
-              sender: payload.sender?.login,
-            },
-          });
+          await this.handlePushEvent(deliveryId, payload);
           break;
 
         default:
@@ -230,6 +225,88 @@ export class WebhookService {
         },
       });
     }
+  }
+
+  private async handleIssuesEvent(deliveryId: string, payload: any): Promise<void> {
+    const action = payload.action;
+    const issue = payload.issue || {};
+    const repo = payload.repository?.full_name || 'unknown';
+    const author = issue.user?.login || payload.sender?.login || 'unknown';
+
+    console.log(
+      `📌 [GitHub Webhook: ISSUES] Action: ${action} | Repo: ${repo} | Issue #${issue.number}: "${issue.title}" | Author: @${author}`
+    );
+
+    await createAuditLog({
+      serviceId: 'github-webhook',
+      action: 'GITHUB_EVENT_ISSUES',
+      resourceType: 'issue',
+      resourceId: String(issue.number || deliveryId),
+      metadata: {
+        action,
+        issueNumber: issue.number,
+        title: issue.title,
+        body: issue.body,
+        state: issue.state,
+        url: issue.html_url,
+        labels: issue.labels?.map((l: any) => (typeof l === 'string' ? l : l.name)),
+        repository: repo,
+        author,
+        deliveryId,
+      },
+    });
+  }
+
+  private async handleIssueCommentEvent(deliveryId: string, payload: any): Promise<void> {
+    const action = payload.action;
+    const issue = payload.issue || {};
+    const comment = payload.comment || {};
+    const repo = payload.repository?.full_name || 'unknown';
+    const commenter = comment.user?.login || payload.sender?.login || 'unknown';
+
+    console.log(
+      `💬 [GitHub Webhook: ISSUE_COMMENT] Action: ${action} | Repo: ${repo} | Issue #${issue.number} | Author: @${commenter} | Comment: "${comment.body?.slice(0, 100)}"`
+    );
+
+    await createAuditLog({
+      serviceId: 'github-webhook',
+      action: 'GITHUB_EVENT_ISSUE_COMMENT',
+      resourceType: 'issue_comment',
+      resourceId: String(comment.id || deliveryId),
+      metadata: {
+        action,
+        issueNumber: issue.number,
+        commentId: comment.id,
+        commentBody: comment.body,
+        repository: repo,
+        commenter,
+        deliveryId,
+      },
+    });
+  }
+
+  private async handlePushEvent(deliveryId: string, payload: any): Promise<void> {
+    const ref = payload.ref || 'unknown';
+    const repo = payload.repository?.full_name || 'unknown';
+    const sender = payload.sender?.login || 'unknown';
+    const commitsCount = Array.isArray(payload.commits) ? payload.commits.length : 0;
+
+    console.log(
+      `🚀 [GitHub Webhook: PUSH] Ref: ${ref} | Repo: ${repo} | Commits: ${commitsCount} | Pushed by: @${sender}`
+    );
+
+    await createAuditLog({
+      serviceId: 'github-webhook',
+      action: 'GITHUB_EVENT_PUSH',
+      resourceType: 'push',
+      resourceId: deliveryId,
+      metadata: {
+        ref,
+        repository: repo,
+        sender,
+        commitsCount,
+      },
+    });
   }
 }
 
