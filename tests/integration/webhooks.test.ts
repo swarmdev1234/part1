@@ -9,6 +9,7 @@ import {
   getInstallationsCollection,
   getRepositoriesCollection,
   getProjectRepositoriesCollection,
+  getProjectsCollection,
   getAgentExecutionsCollection,
   getUsersCollection,
   getWebhookDeliveriesCollection,
@@ -102,13 +103,18 @@ describe('GitHub Webhooks Integration Tests', () => {
     });
     expect(delivery).toBeDefined();
 
-    // Verify installation record created
+    // Verify installation record created and linked to dedicated user
     const installation = await getInstallationsCollection().findOne({
       githubInstallationId: 123456,
     });
     expect(installation).toBeDefined();
     expect(installation!.accountLogin).toBe('swarm-org');
     expect(installation!.status).toBe('active');
+
+    const user = await getUsersCollection().findOne({ githubId: 54321 });
+    expect(user).toBeDefined();
+    expect(user!.githubUsername).toBe('swarm-org');
+    expect(installation!.createdByUserId).toBe(user!._id);
   });
 
   it('safely handles and ignores duplicate webhook deliveries', async () => {
@@ -333,5 +339,86 @@ describe('GitHub Webhooks Integration Tests', () => {
     expect(res.statusCode).toBe(200);
     await new Promise((r) => setTimeout(r, 50));
     expect(mockQueue.jobs).toHaveLength(0);
+  });
+
+  it('auto-creates dedicated user, repository, and project link on @swarmdev issue when unlinked', async () => {
+    const issuePayload = JSON.stringify({
+      action: 'opened',
+      installation: { id: 191418832 },
+      repository: {
+        id: 778899,
+        name: 'portfolio',
+        full_name: 'graniteviper/portfolio',
+        default_branch: 'main',
+        private: false,
+        owner: {
+          id: 139738254,
+          login: 'graniteviper',
+          type: 'User',
+          avatar_url: 'https://avatars.githubusercontent.com/u/139738254',
+        },
+      },
+      sender: {
+        id: 139738254,
+        login: 'graniteviper',
+        type: 'User',
+      },
+      issue: {
+        number: 10,
+        title: '@swarmdev change color scheme to black crimson red',
+        body: null,
+        state: 'open',
+        html_url: 'https://github.com/graniteviper/portfolio/issues/10',
+        labels: [],
+        user: { login: 'graniteviper' },
+      },
+    });
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/webhooks/github',
+      headers: {
+        'content-type': 'application/json',
+        'x-github-delivery': 'deliv-autolink-01',
+        'x-github-event': 'issues',
+        'x-hub-signature-256': signPayload(issuePayload),
+      },
+      payload: issuePayload,
+    });
+
+    expect(res.statusCode).toBe(200);
+    await new Promise((r) => setTimeout(r, 80));
+
+    const user = await getUsersCollection().findOne({ githubId: 139738254 });
+    expect(user).toBeDefined();
+    expect(user!.githubUsername).toBe('graniteviper');
+
+    const repo = await getRepositoriesCollection().findOne({
+      fullName: 'graniteviper/portfolio',
+    });
+    expect(repo).toBeDefined();
+
+    const project = await getProjectsCollection().findOne({
+      ownerUserId: user!._id,
+      name: 'graniteviper/portfolio',
+    });
+    expect(project).toBeDefined();
+
+    const link = await getProjectRepositoriesCollection().findOne({
+      projectId: project!._id,
+      repositoryId: repo!._id,
+    });
+    expect(link).toBeDefined();
+
+    expect(mockQueue.jobs).toHaveLength(1);
+    expect(mockQueue.jobs[0].data).toMatchObject({
+      commandType: 'CREATE_AGENT',
+      projectId: project!._id,
+      requestedBy: user!._id,
+      repository: {
+        fullName: 'graniteviper/portfolio',
+        installationId: 191418832,
+      },
+    });
   });
 });

@@ -5,11 +5,14 @@ import {
   getAgentExecutionsCollection,
   getRepositoriesCollection,
   getProjectRepositoriesCollection,
-  getUsersCollection,
+  getInstallationsCollection,
 } from '../../database/connection.js';
-import { WebhookDeliveryDoc } from '../../database/models/types.js';
+import { RepositoryDoc, UserDoc, WebhookDeliveryDoc } from '../../database/models/types.js';
 import { generateId } from '../../utils/id.js';
 import { installationService } from '../installations/installation.service.js';
+import { userService } from '../users/user.service.js';
+import { projectService } from '../projects/project.service.js';
+import { repositoryService } from '../repositories/repository.service.js';
 import { agentService } from '../agents/agent.service.js';
 import { CreateAgentExecutionSchema } from '../agents/agent.schemas.js';
 import { createAuditLog } from '../audit/audit.service.js';
@@ -163,18 +166,32 @@ export class WebhookService {
     const installationId = installation.id;
 
     switch (action) {
-      case 'created':
+      case 'created': {
+        let createdByUserId: string | null = null;
+        if (installation.account?.id && installation.account?.login) {
+          const user = await userService.syncUser({
+            githubId: installation.account.id,
+            githubUsername: installation.account.login,
+            displayName: installation.account.login,
+            avatarUrl: installation.account.avatar_url || '',
+            email: null,
+          });
+          createdByUserId = user._id;
+        }
+
         await installationService.upsertInstallation({
           githubInstallationId: installationId,
           accountLogin: installation.account.login,
           accountType: installation.account.type,
           accountId: installation.account.id,
+          createdByUserId,
           status: 'active',
           repositorySelection: installation.repository_selection || 'all',
         });
         // Sync repositories
         await installationService.syncInstallationRepositories(installationId);
         break;
+      }
 
       case 'deleted':
         await installationService.updateStatus(installationId, 'deleted');
@@ -356,6 +373,94 @@ export class WebhookService {
     const repoFullName = payload.repository?.full_name;
     const installationId = payload.installation?.id;
 
+    // 1. Ensure installation and dedicated owner user exist for this GitHub profile/org
+    let installation =
+      typeof installationId === 'number'
+        ? await installationService.getInstallationByGithubId(installationId)
+        : null;
+
+    if (!installation && typeof installationId === 'number' && payload.repository?.owner) {
+      const ownerAccount = payload.repository.owner;
+      const accountLogin = ownerAccount.login || (typeof repoFullName === 'string' ? repoFullName.split('/')[0] : 'github-user');
+      const accountId = typeof ownerAccount.id === 'number' ? ownerAccount.id : payload.sender?.id;
+      const accountType = ownerAccount.type === 'Organization' ? 'Organization' : 'User';
+
+      let ownerUserId: string | null = null;
+      if (typeof accountId === 'number') {
+        const synced = await userService.syncUser({
+          githubId: accountId,
+          githubUsername: accountLogin,
+          displayName: accountLogin,
+          avatarUrl: ownerAccount.avatar_url || '',
+          email: null,
+        });
+        ownerUserId = synced._id;
+      }
+
+      installation = await installationService.upsertInstallation({
+        githubInstallationId: installationId,
+        accountLogin,
+        accountType,
+        accountId: typeof accountId === 'number' ? accountId : installationId,
+        createdByUserId: ownerUserId,
+        status: 'active',
+        repositorySelection: 'selected',
+      });
+    }
+
+    let ownerUser: UserDoc | null = null;
+    if (installation?.createdByUserId) {
+      ownerUser = await userService.getUserById(installation.createdByUserId);
+    }
+    if (!ownerUser && installation?.accountId) {
+      ownerUser = await userService.getUserByGithubId(installation.accountId);
+      if (!ownerUser) {
+        ownerUser = await userService.syncUser({
+          githubId: installation.accountId,
+          githubUsername: installation.accountLogin,
+          displayName: installation.accountLogin,
+          avatarUrl: '',
+          email: null,
+        });
+      }
+      if (!installation.createdByUserId) {
+        await getInstallationsCollection().updateOne(
+          { _id: installation._id },
+          { $set: { createdByUserId: ownerUser._id, updatedAt: new Date().toISOString() } }
+        );
+      }
+    }
+
+    // Fallback to sender if installation had no account metadata
+    const senderId = payload.sender?.id;
+    const senderLogin = payload.sender?.login;
+    let senderUser: UserDoc | null =
+      typeof senderId === 'number'
+        ? await userService.getUserByGithubId(senderId)
+        : null;
+
+    if (!senderUser && typeof senderId === 'number' && typeof senderLogin === 'string') {
+      senderUser = await userService.syncUser({
+        githubId: senderId,
+        githubUsername: senderLogin,
+        displayName: senderLogin,
+        avatarUrl: payload.sender?.avatar_url || '',
+        email: null,
+      });
+    }
+
+    if (!ownerUser) {
+      ownerUser = senderUser;
+    }
+
+    if (!ownerUser) {
+      console.warn(
+        `⚠️ [GitHub Webhook] Cannot auto-dispatch @swarmdev task: no GitHub user could be resolved for ${repoFullName || githubRepoId}.`
+      );
+      return;
+    }
+
+    // 2. Ensure repository exists in Core (sync from GitHub or create from webhook payload)
     const reposCollection = getRepositoriesCollection();
     let repository = await reposCollection.findOne({
       $or: [
@@ -374,37 +479,59 @@ export class WebhookService {
       });
     }
 
+    if (!repository && typeof githubRepoId === 'number' && typeof repoFullName === 'string') {
+      const [ownerName = '', repoName = ''] = repoFullName.split('/');
+      const now = new Date().toISOString();
+      const newRepo: RepositoryDoc = {
+        _id: generateId('repo'),
+        githubRepositoryId: githubRepoId,
+        owner: payload.repository?.owner?.login || ownerName,
+        name: payload.repository?.name || repoName,
+        fullName: repoFullName,
+        defaultBranch: payload.repository?.default_branch || 'main',
+        installationId: typeof installationId === 'number' ? installationId : 0,
+        private: Boolean(payload.repository?.private),
+        createdAt: now,
+        updatedAt: now,
+      };
+      await reposCollection.insertOne(newRepo);
+      repository = newRepo;
+    }
+
     if (!repository) {
       console.warn(
-        `⚠️ [GitHub Webhook] Cannot auto-dispatch @swarmdev task: repository ${repoFullName || githubRepoId} is not synced in Core.`
+        `⚠️ [GitHub Webhook] Cannot auto-dispatch @swarmdev task: repository ${repoFullName || githubRepoId} could not be synced or created.`
       );
       return;
     }
 
-    const associations = await getProjectRepositoriesCollection()
+    // 3. Ensure project exists and is linked to this repository
+    let associations = await getProjectRepositoriesCollection()
       .find({ repositoryId: repository._id })
       .toArray();
 
     if (associations.length === 0) {
-      console.warn(
-        `⚠️ [GitHub Webhook] Cannot auto-dispatch @swarmdev task: repository ${repository.fullName} is not associated with any project.`
+      const userProjects = await projectService.listUserProjects(ownerUser._id);
+      let project = userProjects.find((p) => p.name === repository!.fullName);
+      if (!project) {
+        project = await projectService.createProject(ownerUser._id, {
+          name: repository.fullName,
+          description: `Auto-created workspace for ${repository.fullName}`,
+        });
+      }
+
+      const link = await repositoryService.associateRepository(
+        project._id,
+        repository._id,
+        ownerUser._id
       );
-      return;
+      associations = [link];
+      console.log(
+        `🆕 [GitHub Webhook] Auto-created/linked project ${project._id} (${project.name}) with repository ${repository.fullName} for user ${ownerUser.githubUsername}`
+      );
     }
 
-    const senderId = payload.sender?.id;
-    const senderLogin = payload.sender?.login;
-    const user =
-      typeof senderId === 'number' || typeof senderLogin === 'string'
-        ? await getUsersCollection().findOne({
-            $or: [
-              ...(typeof senderId === 'number' ? [{ githubId: senderId }] : []),
-              ...(typeof senderLogin === 'string' ? [{ githubUsername: senderLogin }] : []),
-            ],
-          })
-        : null;
-
-    const requestedBy = user?._id || associations[0].addedByUserId;
+    const requestedBy = senderUser?._id || ownerUser._id;
 
     const executionInput = CreateAgentExecutionSchema.parse({
       repositoryId: repository._id,
