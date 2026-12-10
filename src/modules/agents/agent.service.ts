@@ -4,25 +4,66 @@ import { generateId, generateCorrelationId } from '../../utils/id.js';
 import { NotFoundError, ConflictError } from '../../utils/errors.js';
 import { CreateAgentExecutionInput, CancelAgentExecutionInput } from './agent.schemas.js';
 import { repositoryService } from '../repositories/repository.service.js';
+import { githubService } from '../github/github.service.js';
 import { publishAgentCommand } from '../../queue/commandQueue.js';
 import { CreateAgentCommand, CancelAgentCommand } from '../../queue/contracts/command.schema.js';
 import { isTerminalState, validateStateTransition } from './agent.stateMachine.js';
 import { createAuditLog } from '../audit/audit.service.js';
 
 export class AgentService {
+  private normalizeTaskTypeForAol(
+    rawType: CreateAgentExecutionInput['task']['type'],
+    issueNumber?: number
+  ): 'GITHUB_ISSUE' | 'CUSTOM_TASK' | 'PULL_REQUEST_REVIEW' {
+    if (issueNumber) return 'GITHUB_ISSUE';
+    if (rawType === 'GITHUB_ISSUE' || rawType === 'PULL_REQUEST_REVIEW') return rawType;
+    return 'CUSTOM_TASK';
+  }
+
   /**
    * Create a new agent execution and publish CREATE_AGENT command
    */
   async createExecution(
     projectId: string,
     userId: string,
-    input: CreateAgentExecutionInput
+    input: CreateAgentExecutionInput,
+    options?: { createGithubIssue?: boolean }
   ): Promise<AgentExecutionDoc> {
     // 1. Verify repository association and active installation
     const { repository, installationId } = await repositoryService.verifyProjectRepositoryAccess(
       projectId,
       input.repositoryId
     );
+
+    const derivedTitle =
+      input.task.title?.trim() ||
+      input.task.description.split('\n')[0]?.trim().slice(0, 120) ||
+      'SwarmDev Autonomous Task';
+
+    // When dispatched from the frontend without an existing GitHub Issue, create a real GitHub
+    // Issue so GitHub + Smee receive the issue event and AOL executes with the linked issueNumber.
+    let resolvedIssueNumber = input.task.issueNumber;
+    if (options?.createGithubIssue && !resolvedIssueNumber && !githubService.isMockMode()) {
+      try {
+        const createdIssue = await githubService.createIssue(
+          installationId,
+          repository.owner,
+          repository.name,
+          derivedTitle,
+          `${input.task.description}\n\n<!-- swarmdev-managed-task -->`
+        );
+        resolvedIssueNumber = createdIssue.number;
+        console.log(
+          `📝 [Core] Created GitHub Issue #${createdIssue.number} on ${repository.fullName} for frontend task`
+        );
+      } catch (err) {
+        console.warn(
+          `⚠️ [Core] Could not auto-create GitHub Issue on ${repository.fullName} (${err instanceof Error ? err.message : String(err)}); dispatching as CUSTOM_TASK.`
+        );
+      }
+    }
+
+    const resolvedTaskType = this.normalizeTaskTypeForAol(input.task.type, resolvedIssueNumber);
 
     // 2. Generate unique identifiers
     const agentId = generateId('agent');
@@ -46,8 +87,9 @@ export class AgentService {
       commandId,
       correlationId,
       task: {
-        type: input.task.type,
-        issueNumber: input.task.issueNumber,
+        type: resolvedTaskType,
+        ...(resolvedIssueNumber ? { issueNumber: resolvedIssueNumber } : {}),
+        title: derivedTitle,
         description: input.task.description,
       },
       git: {
@@ -94,8 +136,9 @@ export class AgentService {
         installationId,
       },
       task: {
-        type: input.task.type,
-        issueNumber: input.task.issueNumber,
+        type: resolvedTaskType,
+        ...(resolvedIssueNumber ? { issueNumber: resolvedIssueNumber } : {}),
+        title: derivedTitle,
         description: input.task.description,
       },
       git: {

@@ -3,7 +3,7 @@ import { requireUserContext } from '../auth/serviceAuth.middleware.js';
 import { installationService } from './installation.service.js';
 import { repositoryService } from '../repositories/repository.service.js';
 import { env } from '../../config/env.js';
-import { NotFoundError } from '../../utils/errors.js';
+import { AuthorizationError, NotFoundError } from '../../utils/errors.js';
 
 export const installationRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.addHook('preHandler', requireUserContext);
@@ -13,12 +13,12 @@ export const installationRoutes: FastifyPluginAsync = async (fastify) => {
     '/api/v1/installations',
     {
       schema: {
-        description: 'List all GitHub App installations',
+        description: 'List GitHub App installations accessible to the authenticated user',
         tags: ['Installations'],
       },
     },
-    async (_req, reply) => {
-      const installations = await installationService.listInstallations();
+    async (req, reply) => {
+      const installations = await repositoryService.listInstallationsForUser(req.user!);
       return reply.code(200).send({ installations });
     }
   );
@@ -47,6 +47,9 @@ export const installationRoutes: FastifyPluginAsync = async (fastify) => {
 
       if (!installation) {
         throw new NotFoundError(`Installation not found: ${req.params.installationId}`);
+      }
+      if (!repositoryService.userOwnsInstallation(req.user!, installation)) {
+        throw new AuthorizationError('You do not have permission to access this installation');
       }
 
       return reply.code(200).send({ installation });
@@ -78,6 +81,9 @@ export const installationRoutes: FastifyPluginAsync = async (fastify) => {
       if (!installation) {
         throw new NotFoundError(`Installation not found: ${req.params.installationId}`);
       }
+      if (!repositoryService.userOwnsInstallation(req.user!, installation)) {
+        throw new AuthorizationError('You do not have permission to access this installation');
+      }
 
       const repositories = await installationService.syncInstallationRepositories(
         installation.githubInstallationId
@@ -96,9 +102,11 @@ export const installationRoutes: FastifyPluginAsync = async (fastify) => {
         tags: ['Installations'],
       },
     },
-    async (_req, reply) => {
+    async (req, reply) => {
       const installUrl = `https://github.com/apps/${env.GITHUB_APP_SLUG}/installations/new`;
+      const userInstallations = await repositoryService.listInstallationsForUser(req.user!);
       return reply.code(200).send({
+        installed: userInstallations.length > 0,
         appName: env.GITHUB_APP_NAME,
         appSlug: env.GITHUB_APP_SLUG,
         installUrl,
@@ -112,12 +120,12 @@ export const installationRoutes: FastifyPluginAsync = async (fastify) => {
     '/api/v1/github/repositories',
     {
       schema: {
-        description: 'List all available repositories across active installations',
+        description: 'List repositories accessible to the authenticated user installations',
         tags: ['Repositories'],
       },
     },
-    async (_req, reply) => {
-      const repositories = await repositoryService.listAvailableRepositories();
+    async (req, reply) => {
+      const repositories = await repositoryService.listAvailableRepositoriesForUser(req.user!);
       return reply.code(200).send({ repositories });
     }
   );

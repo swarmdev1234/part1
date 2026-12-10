@@ -297,6 +297,57 @@ export class GitHubService {
   }
 
   /**
+   * Create a new GitHub issue on a repository (for tasks created from the web UI)
+   */
+  public async createIssue(
+    installationId: number,
+    owner: string,
+    repo: string,
+    title: string,
+    body: string
+  ): Promise<GitHubIssueInfo> {
+    if (this.isMockMode()) {
+      const issueNum = Math.floor(100 + Math.random() * 900);
+      return {
+        number: issueNum,
+        title,
+        body,
+        state: 'open',
+        htmlUrl: `https://github.com/${owner}/${repo}/issues/${issueNum}`,
+        labels: [],
+      };
+    }
+
+    try {
+      const tokenResp = await this.appOctokit!.apps.createInstallationAccessToken({
+        installation_id: installationId,
+      });
+      const octokit = new Octokit({ auth: tokenResp.data.token });
+      const response = await octokit.issues.create({
+        owner,
+        repo,
+        title: title.slice(0, 240),
+        body,
+      });
+
+      return {
+        number: response.data.number,
+        title: response.data.title,
+        body: response.data.body || null,
+        state: response.data.state as 'open' | 'closed',
+        htmlUrl: response.data.html_url,
+        labels: response.data.labels.map((l) => (typeof l === 'string' ? l : l.name || '')),
+      };
+    } catch (err: unknown) {
+      throw new GitHubApiError(
+        `Failed to create issue on ${owner}/${repo}: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    }
+  }
+
+  /**
    * Clear cached tokens (useful for testing or rotation)
    */
   public clearTokenCache(): void {

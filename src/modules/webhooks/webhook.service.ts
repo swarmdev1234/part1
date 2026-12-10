@@ -289,7 +289,11 @@ export class WebhookService {
       },
     });
 
-    if ((action === 'opened' || action === 'reopened') && payload.sender?.type !== 'Bot') {
+    if (
+      (action === 'opened' || action === 'reopened') &&
+      payload.sender?.type !== 'Bot' &&
+      !(typeof issue.body === 'string' && issue.body.includes('<!-- swarmdev-managed-task -->'))
+    ) {
       const combined = [issue.title, issue.body].filter(Boolean).join('\n\n');
       if (SWARMDEV_MENTION_REGEX.test(combined)) {
         const description = this.stripSwarmdevMention(combined) || String(issue.title || '').trim();

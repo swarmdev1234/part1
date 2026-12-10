@@ -74,8 +74,9 @@ export interface ProjectRepositoryDoc {
 }
 
 export interface TaskDoc {
-  type: 'GITHUB_ISSUE' | 'PROMPT' | 'CUSTOM';
+  type: 'GITHUB_ISSUE' | 'PROMPT' | 'CUSTOM' | 'CUSTOM_TASK' | 'PULL_REQUEST_REVIEW';
   issueNumber?: number;
+  title?: string;
   description: string;
 }
 

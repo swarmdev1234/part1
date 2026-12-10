@@ -34,8 +34,12 @@ export const agentRoutes: FastifyPluginAsync = async (fastify) => {
             task: {
               type: 'object',
               properties: {
-                type: { type: 'string', enum: ['GITHUB_ISSUE', 'PROMPT', 'CUSTOM'] },
+                type: {
+                  type: 'string',
+                  enum: ['GITHUB_ISSUE', 'PROMPT', 'CUSTOM', 'CUSTOM_TASK', 'PULL_REQUEST_REVIEW'],
+                },
                 issueNumber: { type: 'number' },
+                title: { type: 'string' },
                 description: { type: 'string' },
               },
               required: ['description'],
@@ -90,7 +94,8 @@ export const agentRoutes: FastifyPluginAsync = async (fastify) => {
       const execution = await agentService.createExecution(
         req.params.projectId,
         req.user!._id,
-        parseResult.data
+        parseResult.data,
+        { createGithubIssue: true }
       );
 
       return reply.code(202).send({

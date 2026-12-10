@@ -10,8 +10,9 @@ export const RepositoryInfoSchema = z.object({
 });
 
 export const TaskInfoSchema = z.object({
-  type: z.enum(['GITHUB_ISSUE', 'PROMPT', 'CUSTOM']).describe('Type of task'),
+  type: z.enum(['GITHUB_ISSUE', 'CUSTOM_TASK', 'PULL_REQUEST_REVIEW']).describe('Type of task'),
   issueNumber: z.number().int().positive().optional().describe('GitHub Issue number if applicable'),
+  title: z.string().optional().describe('Short title of task'),
   description: z.string().min(1).describe('Task instructions and requirements'),
 });
 

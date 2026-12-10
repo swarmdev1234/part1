@@ -2,17 +2,92 @@ import {
   getRepositoriesCollection,
   getProjectRepositoriesCollection,
   getInstallationsCollection,
+  getProjectsCollection,
 } from '../../database/connection.js';
-import { RepositoryDoc, ProjectRepositoryDoc } from '../../database/models/types.js';
+import {
+  InstallationDoc,
+  RepositoryDoc,
+  ProjectRepositoryDoc,
+  UserDoc,
+} from '../../database/models/types.js';
 import { generateId } from '../../utils/id.js';
 import { NotFoundError, ConflictError, AuthorizationError } from '../../utils/errors.js';
 import { createAuditLog } from '../audit/audit.service.js';
+import { userService } from '../users/user.service.js';
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 export class RepositoryService {
+  async listInstallationsForUser(user: UserDoc): Promise<InstallationDoc[]> {
+    return getInstallationsCollection()
+      .find({
+        status: 'active',
+        $or: [
+          { accountId: user.githubId },
+          { createdByUserId: user._id },
+          {
+            accountLogin: { $regex: `^${escapeRegex(user.githubUsername)}$`, $options: 'i' },
+          },
+        ],
+      })
+      .toArray();
+  }
+
+  userOwnsInstallation(user: UserDoc, installation: InstallationDoc): boolean {
+    if (installation.accountId === user.githubId) return true;
+    if (installation.createdByUserId && installation.createdByUserId === user._id) return true;
+    if (
+      installation.accountLogin &&
+      installation.accountLogin.toLowerCase() === user.githubUsername.toLowerCase()
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * List repositories available to a specific user (only their active installations and projects)
+   */
+  async listAvailableRepositoriesForUser(user: UserDoc): Promise<RepositoryDoc[]> {
+    const userInstallations = await this.listInstallationsForUser(user);
+    const installationIds = userInstallations.map((i) => i.githubInstallationId);
+
+    const userProjects = await getProjectsCollection()
+      .find({ $or: [{ ownerUserId: user._id }, { 'members.userId': user._id }] })
+      .toArray();
+    const projectIds = userProjects.map((p) => p._id);
+
+    const projectLinks =
+      projectIds.length > 0
+        ? await getProjectRepositoriesCollection()
+            .find({ projectId: { $in: projectIds } })
+            .toArray()
+        : [];
+    const linkedRepoIds = projectLinks.map((l) => l.repositoryId);
+
+    if (installationIds.length === 0 && linkedRepoIds.length === 0) {
+      return [];
+    }
+
+    return getRepositoriesCollection()
+      .find({
+        $or: [
+          ...(installationIds.length > 0 ? [{ installationId: { $in: installationIds } }] : []),
+          ...(linkedRepoIds.length > 0 ? [{ _id: { $in: linkedRepoIds } }] : []),
+        ],
+      })
+      .toArray();
+  }
+
   /**
    * List all repositories available from active installations
    */
-  async listAvailableRepositories(): Promise<RepositoryDoc[]> {
+  async listAvailableRepositories(user?: UserDoc): Promise<RepositoryDoc[]> {
+    if (user) {
+      return this.listAvailableRepositoriesForUser(user);
+    }
     const activeInstallations = await getInstallationsCollection()
       .find({ status: 'active' })
       .toArray();
@@ -57,6 +132,13 @@ export class RepositoryService {
     if (!installation || installation.status !== 'active') {
       throw new AuthorizationError(
         `Repository ${repo.fullName} belongs to an installation that is suspended or deleted`
+      );
+    }
+
+    const user = await userService.getUserById(userId);
+    if (user && !this.userOwnsInstallation(user, installation)) {
+      throw new AuthorizationError(
+        `You do not have permission to associate repository ${repo.fullName}`
       );
     }
 

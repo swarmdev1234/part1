@@ -3,8 +3,11 @@ import { z } from 'zod';
 export const CreateAgentExecutionSchema = z.object({
   repositoryId: z.string().min(1).describe('Associated repository ID'),
   task: z.object({
-    type: z.enum(['GITHUB_ISSUE', 'PROMPT', 'CUSTOM']).default('PROMPT'),
+    type: z
+      .enum(['GITHUB_ISSUE', 'PROMPT', 'CUSTOM', 'CUSTOM_TASK', 'PULL_REQUEST_REVIEW'])
+      .default('PROMPT'),
     issueNumber: z.number().int().positive().optional(),
+    title: z.string().min(1).max(240).optional(),
     description: z.string().min(1).describe('Task instructions and requirements'),
   }),
   git: z
