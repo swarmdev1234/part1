@@ -3,21 +3,26 @@ import crypto from 'crypto';
 import { FastifyInstance } from 'fastify';
 import { buildApp } from '../../src/app.js';
 import { setupTestDatabase, MockDb } from '../mocks/mockDb.js';
-import { setupTestQueue } from '../mocks/mockQueue.js';
+import { setupTestQueue, MockBullQueue } from '../mocks/mockQueue.js';
 import { env } from '../../src/config/env.js';
 import {
   getInstallationsCollection,
+  getRepositoriesCollection,
+  getProjectRepositoriesCollection,
+  getAgentExecutionsCollection,
+  getUsersCollection,
   getWebhookDeliveriesCollection,
 } from '../../src/database/connection.js';
 
 describe('GitHub Webhooks Integration Tests', () => {
   let app: FastifyInstance;
   let testDb: MockDb;
+  let mockQueue: MockBullQueue;
 
   beforeAll(async () => {
     env.GITHUB_WEBHOOK_SECRET = 'test_webhook_secret_integration';
     testDb = setupTestDatabase();
-    setupTestQueue();
+    mockQueue = setupTestQueue();
     app = await buildApp();
     await app.ready();
   });
@@ -28,6 +33,7 @@ describe('GitHub Webhooks Integration Tests', () => {
 
   beforeEach(() => {
     testDb.clearAll();
+    mockQueue.clear();
   });
 
   function signPayload(body: string): string {
@@ -203,5 +209,129 @@ describe('GitHub Webhooks Integration Tests', () => {
     await new Promise((r) => setTimeout(r, 50));
     inst = await getInstallationsCollection().findOne({ githubInstallationId: 7890 });
     expect(inst!.status).toBe('active');
+  });
+
+  it('enqueues CREATE_AGENT when an opened issue mentions @swarmdev', async () => {
+    const now = new Date().toISOString();
+    await getUsersCollection().insertOne({
+      _id: 'user_wh_1',
+      githubId: 999,
+      githubUsername: 'Moksh333',
+      displayName: 'Moksh',
+      avatarUrl: '',
+      email: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await getInstallationsCollection().insertOne({
+      _id: 'inst_wh_1',
+      githubInstallationId: 191307420,
+      accountLogin: 'Moksh333',
+      accountType: 'User',
+      accountId: 999,
+      createdByUserId: 'user_wh_1',
+      status: 'active',
+      repositorySelection: 'selected',
+      createdAt: now,
+      updatedAt: now,
+    });
+    await getRepositoriesCollection().insertOne({
+      _id: 'repo_wh_1',
+      githubRepositoryId: 874740298,
+      owner: 'Moksh333',
+      name: 'mystery-message',
+      fullName: 'Moksh333/mystery-message',
+      defaultBranch: 'main',
+      installationId: 191307420,
+      private: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await getProjectRepositoriesCollection().insertOne({
+      _id: 'projrepo_wh_1',
+      projectId: 'proj_wh_1',
+      repositoryId: 'repo_wh_1',
+      addedByUserId: 'user_wh_1',
+      createdAt: now,
+    });
+
+    const issuePayload = JSON.stringify({
+      action: 'opened',
+      installation: { id: 191307420 },
+      repository: { id: 874740298, full_name: 'Moksh333/mystery-message' },
+      sender: { id: 999, login: 'Moksh333', type: 'User' },
+      issue: {
+        number: 7,
+        title: '@swarmdev update my readme to look more professional',
+        body: null,
+        state: 'open',
+        html_url: 'https://github.com/Moksh333/mystery-message/issues/7',
+        labels: [],
+        user: { login: 'Moksh333' },
+      },
+    });
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/webhooks/github',
+      headers: {
+        'content-type': 'application/json',
+        'x-github-delivery': 'deliv-issue-swarmdev-01',
+        'x-github-event': 'issues',
+        'x-hub-signature-256': signPayload(issuePayload),
+      },
+      payload: issuePayload,
+    });
+
+    expect(res.statusCode).toBe(200);
+    await new Promise((r) => setTimeout(r, 80));
+
+    expect(mockQueue.jobs).toHaveLength(1);
+    expect(mockQueue.jobs[0].name).toBe('CREATE_AGENT');
+    expect(mockQueue.jobs[0].data).toMatchObject({
+      commandType: 'CREATE_AGENT',
+      projectId: 'proj_wh_1',
+      requestedBy: 'user_wh_1',
+      task: {
+        type: 'GITHUB_ISSUE',
+        issueNumber: 7,
+        description: 'update my readme to look more professional',
+      },
+    });
+
+    const exec = await getAgentExecutionsCollection().findOne({ projectId: 'proj_wh_1' });
+    expect(exec).toBeDefined();
+    expect(exec!.status).toBe('QUEUED');
+  });
+
+  it('does not enqueue CREATE_AGENT for non-mention or status_changed issues events', async () => {
+    const statusChangedPayload = JSON.stringify({
+      action: 'status_changed',
+      installation: { id: 191307420 },
+      repository: { id: 874740298, full_name: 'Moksh333/mystery-message' },
+      sender: { id: 999, login: 'Moksh333', type: 'User' },
+      issue: {
+        number: 7,
+        title: '@swarmdev update my readme',
+        body: null,
+        state: 'open',
+      },
+    });
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/webhooks/github',
+      headers: {
+        'content-type': 'application/json',
+        'x-github-delivery': 'deliv-issue-status-01',
+        'x-github-event': 'issues',
+        'x-hub-signature-256': signPayload(statusChangedPayload),
+      },
+      payload: statusChangedPayload,
+    });
+
+    expect(res.statusCode).toBe(200);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(mockQueue.jobs).toHaveLength(0);
   });
 });

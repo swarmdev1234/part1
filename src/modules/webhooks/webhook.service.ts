@@ -3,11 +3,18 @@ import { env } from '../../config/env.js';
 import {
   getWebhookDeliveriesCollection,
   getAgentExecutionsCollection,
+  getRepositoriesCollection,
+  getProjectRepositoriesCollection,
+  getUsersCollection,
 } from '../../database/connection.js';
 import { WebhookDeliveryDoc } from '../../database/models/types.js';
 import { generateId } from '../../utils/id.js';
 import { installationService } from '../installations/installation.service.js';
+import { agentService } from '../agents/agent.service.js';
+import { CreateAgentExecutionSchema } from '../agents/agent.schemas.js';
 import { createAuditLog } from '../audit/audit.service.js';
+
+const SWARMDEV_MENTION_REGEX = /\B@swarmdev\b/i;
 
 export class WebhookService {
   /**
@@ -264,6 +271,18 @@ export class WebhookService {
         deliveryId,
       },
     });
+
+    if ((action === 'opened' || action === 'reopened') && payload.sender?.type !== 'Bot') {
+      const combined = [issue.title, issue.body].filter(Boolean).join('\n\n');
+      if (SWARMDEV_MENTION_REGEX.test(combined)) {
+        const description = this.stripSwarmdevMention(combined) || String(issue.title || '').trim();
+        await this.triggerAgentFromWebhook({
+          payload,
+          issueNumber: issue.number,
+          description,
+        });
+      }
+    }
   }
 
   private async handleIssueCommentEvent(deliveryId: string, payload: any): Promise<void> {
@@ -292,6 +311,124 @@ export class WebhookService {
         deliveryId,
       },
     });
+
+    if (
+      action === 'created' &&
+      comment.user?.type !== 'Bot' &&
+      payload.sender?.type !== 'Bot' &&
+      typeof comment.body === 'string' &&
+      SWARMDEV_MENTION_REGEX.test(comment.body)
+    ) {
+      const cleanedComment = this.stripSwarmdevMention(comment.body);
+      const description = [
+        issue.title ? `Issue #${issue.number}: ${issue.title}` : '',
+        cleanedComment,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      await this.triggerAgentFromWebhook({
+        payload,
+        issueNumber: issue.number,
+        description,
+      });
+    }
+  }
+
+  private stripSwarmdevMention(text: string): string {
+    return text.replace(/\B@swarmdev\b[:\s]*/gi, '').trim();
+  }
+
+  private async triggerAgentFromWebhook(params: {
+    payload: any;
+    issueNumber: unknown;
+    description: string;
+  }): Promise<void> {
+    const { payload, issueNumber, description } = params;
+    if (typeof issueNumber !== 'number' || !Number.isInteger(issueNumber) || issueNumber <= 0) {
+      return;
+    }
+    if (!description.trim()) {
+      return;
+    }
+
+    const githubRepoId = payload.repository?.id;
+    const repoFullName = payload.repository?.full_name;
+    const installationId = payload.installation?.id;
+
+    const reposCollection = getRepositoriesCollection();
+    let repository = await reposCollection.findOne({
+      $or: [
+        ...(typeof githubRepoId === 'number' ? [{ githubRepositoryId: githubRepoId }] : []),
+        ...(typeof repoFullName === 'string' ? [{ fullName: repoFullName }] : []),
+      ],
+    });
+
+    if (!repository && typeof installationId === 'number') {
+      await installationService.syncInstallationRepositories(installationId);
+      repository = await reposCollection.findOne({
+        $or: [
+          ...(typeof githubRepoId === 'number' ? [{ githubRepositoryId: githubRepoId }] : []),
+          ...(typeof repoFullName === 'string' ? [{ fullName: repoFullName }] : []),
+        ],
+      });
+    }
+
+    if (!repository) {
+      console.warn(
+        `⚠️ [GitHub Webhook] Cannot auto-dispatch @swarmdev task: repository ${repoFullName || githubRepoId} is not synced in Core.`
+      );
+      return;
+    }
+
+    const associations = await getProjectRepositoriesCollection()
+      .find({ repositoryId: repository._id })
+      .toArray();
+
+    if (associations.length === 0) {
+      console.warn(
+        `⚠️ [GitHub Webhook] Cannot auto-dispatch @swarmdev task: repository ${repository.fullName} is not associated with any project.`
+      );
+      return;
+    }
+
+    const senderId = payload.sender?.id;
+    const senderLogin = payload.sender?.login;
+    const user =
+      typeof senderId === 'number' || typeof senderLogin === 'string'
+        ? await getUsersCollection().findOne({
+            $or: [
+              ...(typeof senderId === 'number' ? [{ githubId: senderId }] : []),
+              ...(typeof senderLogin === 'string' ? [{ githubUsername: senderLogin }] : []),
+            ],
+          })
+        : null;
+
+    const requestedBy = user?._id || associations[0].addedByUserId;
+
+    const executionInput = CreateAgentExecutionSchema.parse({
+      repositoryId: repository._id,
+      git: {
+        baseBranch: repository.defaultBranch || 'main',
+      },
+      task: {
+        type: 'GITHUB_ISSUE',
+        issueNumber,
+        description,
+      },
+    });
+
+    for (const assoc of associations) {
+      const execution = await agentService.createExecution(
+        assoc.projectId,
+        requestedBy,
+        executionInput
+      );
+
+      console.log(
+        `🤖 [GitHub Webhook] Enqueued CREATE_AGENT ${execution.agentId} (${execution.executionId}) for ${repository.fullName}#${issueNumber} in project ${assoc.projectId}`
+      );
+    }
   }
 
   private async handlePushEvent(deliveryId: string, payload: any): Promise<void> {

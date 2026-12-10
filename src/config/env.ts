@@ -3,8 +3,21 @@ import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
 
-// Load .env file
-dotenv.config();
+// Load .env file outside test runs so local dev credentials don't pollute Vitest
+if (process.env.NODE_ENV !== 'test') {
+  dotenv.config();
+}
+
+const booleanFromEnv = z
+  .union([z.boolean(), z.string()])
+  .transform((val) => {
+    if (typeof val === 'boolean') return val;
+    const normalized = val.trim().toLowerCase();
+    if (['true', '1', 'yes'].includes(normalized)) return true;
+    if (['false', '0', 'no', ''].includes(normalized)) return false;
+    throw new Error(`Invalid boolean env value: ${val}`);
+  })
+  .default(false);
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
@@ -19,7 +32,7 @@ const envSchema = z.object({
   REDIS_HOST: z.string().default('127.0.0.1'),
   REDIS_PORT: z.coerce.number().default(6379),
   REDIS_PASSWORD: z.string().optional(),
-  REDIS_TLS: z.coerce.boolean().default(false),
+  REDIS_TLS: booleanFromEnv,
 
   // GitHub App credentials
   GITHUB_APP_ID: z.string().optional().default(''),
@@ -27,7 +40,7 @@ const envSchema = z.object({
   GITHUB_WEBHOOK_SECRET: z.string().default(''),
   GITHUB_APP_NAME: z.string().default('SwarmDev App'),
   GITHUB_APP_SLUG: z.string().default('swarmdev-app'),
-  GITHUB_MOCK_MODE: z.coerce.boolean().default(false),
+  GITHUB_MOCK_MODE: booleanFromEnv,
 
   // Internal Service-to-Service Authentication Tokens
   BFF_SERVICE_TOKEN: z.string().default('swarmdev_bff_internal_token_secret'),
